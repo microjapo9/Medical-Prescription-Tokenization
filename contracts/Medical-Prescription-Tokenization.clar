@@ -8,6 +8,12 @@
 (define-constant err-doctor-not-registered (err u106))
 (define-constant err-pharmacy-not-registered (err u107))
 
+(define-constant err-no-refills-remaining (err u108))
+(define-constant err-refill-not-found (err u109))
+(define-constant err-original-not-filled (err u110))
+
+(define-data-var next-refill-id uint u0)
+
 (define-data-var next-prescription-id uint u0)
 
 (define-map doctors principal bool)
@@ -171,4 +177,100 @@
 
 (define-read-only (get-next-prescription-id)
   (var-get next-prescription-id)
+)
+
+
+(define-map prescription-refills
+  uint
+  {
+    max-refills: uint,
+    refills-used: uint,
+    refill-history: (list 10 uint)
+  }
+)
+
+(define-map refill-records
+  uint
+  {
+    prescription-id: uint,
+    pharmacy: principal,
+    patient: principal,
+    refill-block: uint,
+    quantity-dispensed: uint
+  }
+)
+
+(define-public (issue-prescription-with-refills
+  (patient principal)
+  (medication (string-ascii 50))
+  (dosage (string-ascii 30))
+  (quantity uint)
+  (validity-blocks uint)
+  (max-refills uint))
+  (let
+    (
+      (prescription-id (unwrap! (issue-prescription patient medication dosage quantity validity-blocks) (err u999)))
+    )
+    (map-set prescription-refills prescription-id
+      {
+        max-refills: max-refills,
+        refills-used: u0,
+        refill-history: (list)
+      }
+    )
+    (ok prescription-id)
+  )
+)
+
+(define-public (process-refill (prescription-id uint) (patient principal) (quantity uint))
+  (let
+    (
+      (prescription (unwrap! (map-get? prescriptions prescription-id) err-prescription-not-found))
+      (refill-info (unwrap! (map-get? prescription-refills prescription-id) err-refill-not-found))
+      (refill-id (var-get next-refill-id))
+      (current-block stacks-block-height)
+    )
+    (asserts! (default-to false (map-get? pharmacies tx-sender)) err-pharmacy-not-registered)
+    (asserts! (is-eq (get patient prescription) patient) err-invalid-patient)
+    (asserts! (get filled prescription) err-original-not-filled)
+    (asserts! (< (get refills-used refill-info) (get max-refills refill-info)) err-no-refills-remaining)
+    (asserts! (< current-block (get expiry-block prescription)) err-expired)
+    
+    (map-set refill-records refill-id
+      {
+        prescription-id: prescription-id,
+        pharmacy: tx-sender,
+        patient: patient,
+        refill-block: current-block,
+        quantity-dispensed: quantity
+      }
+    )
+    
+    (map-set prescription-refills prescription-id
+      (merge refill-info 
+        { 
+          refills-used: (+ (get refills-used refill-info) u1),
+          refill-history: (unwrap-panic (as-max-len? (append (get refill-history refill-info) refill-id) u10))
+        }
+      )
+    )
+    
+    (var-set next-refill-id (+ refill-id u1))
+    (ok refill-id)
+  )
+)
+
+(define-read-only (get-refill-info (prescription-id uint))
+  (map-get? prescription-refills prescription-id)
+)
+
+(define-read-only (get-refill-record (refill-id uint))
+  (map-get? refill-records refill-id)
+)
+
+(define-read-only (get-remaining-refills (prescription-id uint))
+  (match (map-get? prescription-refills prescription-id)
+    refill-info (- (get max-refills refill-info) (get refills-used refill-info))
+    u0
+  )
 )
