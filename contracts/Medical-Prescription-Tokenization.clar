@@ -12,6 +12,12 @@
 (define-constant err-refill-not-found (err u109))
 (define-constant err-original-not-filled (err u110))
 
+
+(define-constant err-transfer-not-authorized (err u111))
+(define-constant err-already-transferred (err u112))
+(define-constant err-cannot-transfer-to-self (err u113))
+(define-constant err-transfer-not-found (err u114))
+
 (define-data-var next-refill-id uint u0)
 
 (define-data-var next-prescription-id uint u0)
@@ -272,5 +278,79 @@
   (match (map-get? prescription-refills prescription-id)
     refill-info (- (get max-refills refill-info) (get refills-used refill-info))
     u0
+  )
+)
+
+(define-map prescription-transfers
+  uint
+  {
+    original-patient: principal,
+    authorized-recipient: principal,
+    transfer-block: uint,
+    active: bool
+  }
+)
+
+(define-public (transfer-prescription (prescription-id uint) (recipient principal))
+  (let
+    (
+      (prescription (unwrap! (map-get? prescriptions prescription-id) err-prescription-not-found))
+      (current-block stacks-block-height)
+    )
+    (asserts! (is-eq tx-sender (get patient prescription)) err-transfer-not-authorized)
+    (asserts! (not (is-eq tx-sender recipient)) err-cannot-transfer-to-self)
+    (asserts! (not (get filled prescription)) err-already-filled)
+    (asserts! (< current-block (get expiry-block prescription)) err-expired)
+    
+    (map-set prescription-transfers prescription-id
+      {
+        original-patient: tx-sender,
+        authorized-recipient: recipient,
+        transfer-block: current-block,
+        active: true
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (cancel-transfer (prescription-id uint))
+  (let
+    (
+      (transfer (unwrap! (map-get? prescription-transfers prescription-id) err-transfer-not-found))
+    )
+    (asserts! (is-eq tx-sender (get original-patient transfer)) err-transfer-not-authorized)
+    (asserts! (get active transfer) err-transfer-not-found)
+    
+    (map-set prescription-transfers prescription-id
+      (merge transfer { active: false })
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-transfer-info (prescription-id uint))
+  (map-get? prescription-transfers prescription-id)
+)
+
+(define-read-only (is-authorized-recipient (prescription-id uint) (address principal))
+  (match (map-get? prescription-transfers prescription-id)
+    transfer
+      (and
+        (is-eq (get authorized-recipient transfer) address)
+        (get active transfer)
+      )
+    false
+  )
+)
+
+(define-read-only (can-fill-prescription (prescription-id uint) (patient principal))
+  (match (map-get? prescriptions prescription-id)
+    prescription
+      (or
+        (is-eq (get patient prescription) patient)
+        (is-authorized-recipient prescription-id patient)
+      )
+    false
   )
 )
