@@ -18,6 +18,13 @@
 (define-constant err-cannot-transfer-to-self (err u113))
 (define-constant err-transfer-not-found (err u114))
 
+(define-constant err-not-medical-professional (err u115))
+(define-constant err-interaction-not-found (err u116))
+(define-constant err-adverse-event-not-found (err u117))
+
+(define-data-var next-interaction-id uint u0)
+(define-data-var next-adverse-event-id uint u0)
+
 (define-data-var next-refill-id uint u0)
 
 (define-data-var next-prescription-id uint u0)
@@ -353,4 +360,93 @@
       )
     false
   )
+)
+
+
+(define-map medication-interactions
+  uint
+  {
+    medication-a: (string-ascii 50),
+    medication-b: (string-ascii 50),
+    severity: (string-ascii 20),
+    description: (string-ascii 200),
+    reported-by: principal,
+    report-block: uint
+  }
+)
+
+(define-map adverse-events
+  uint
+  {
+    prescription-id: uint,
+    patient: principal,
+    adverse-reaction: (string-ascii 200),
+    severity: (string-ascii 20),
+    reported-by: principal,
+    reporter-role: (string-ascii 10),
+    report-block: uint
+  }
+)
+
+(define-public (report-interaction
+  (medication-a (string-ascii 50))
+  (medication-b (string-ascii 50))
+  (severity (string-ascii 20))
+  (description (string-ascii 200)))
+  (let
+    (
+      (interaction-id (var-get next-interaction-id))
+      (current-block stacks-block-height)
+    )
+    (asserts! (default-to false (map-get? doctors tx-sender)) err-not-medical-professional)
+    (map-set medication-interactions interaction-id
+      {
+        medication-a: medication-a,
+        medication-b: medication-b,
+        severity: severity,
+        description: description,
+        reported-by: tx-sender,
+        report-block: current-block
+      }
+    )
+    (var-set next-interaction-id (+ interaction-id u1))
+    (ok interaction-id)
+  )
+)
+
+(define-public (report-adverse-event
+  (prescription-id uint)
+  (patient principal)
+  (adverse-reaction (string-ascii 200))
+  (severity (string-ascii 20)))
+  (let
+    (
+      (event-id (var-get next-adverse-event-id))
+      (current-block stacks-block-height)
+      (is-doctor (default-to false (map-get? doctors tx-sender)))
+      (is-pharmacy (default-to false (map-get? pharmacies tx-sender)))
+    )
+    (asserts! (or is-doctor is-pharmacy) err-not-medical-professional)
+    (map-set adverse-events event-id
+      {
+        prescription-id: prescription-id,
+        patient: patient,
+        adverse-reaction: adverse-reaction,
+        severity: severity,
+        reported-by: tx-sender,
+        reporter-role: (if is-doctor "doctor" "pharmacy"),
+        report-block: current-block
+      }
+    )
+    (var-set next-adverse-event-id (+ event-id u1))
+    (ok event-id)
+  )
+)
+
+(define-read-only (get-interaction (interaction-id uint))
+  (map-get? medication-interactions interaction-id)
+)
+
+(define-read-only (get-adverse-event (event-id uint))
+  (map-get? adverse-events event-id)
 )
